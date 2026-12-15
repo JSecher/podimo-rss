@@ -24,8 +24,49 @@ from podimo.utils import (is_correct_email_address, token_key,
 from podimo.cache import insertIntoPodcastCache, getCacheEntry, podcast_cache
 from time import time
 import logging
+import re
 if ZENROWS_API is not None:
     from zenrows import ZenRowsClient
+
+# How much of a Podimo response body / error list ends up in a log line.
+MAX_DIAGNOSTIC_CHARS = 300
+
+
+class PodimoUnavailableError(RuntimeError):
+    """Podimo failed before the user's credentials were sent (the anonymous
+    pre-register / onboarding steps of the login). That can never be a wrong
+    password, so callers should not report it as one."""
+
+
+def operation_name(query: str) -> str:
+    match = re.match(r"\s*(?:query|mutation)\s+(\w+)", query)
+    return match.group(1) if match else query.strip()[:30]
+
+
+def body_snippet(response) -> str:
+    """A short, single-line excerpt of a response body for log messages."""
+    try:
+        text = response.text or ""
+    except Exception:
+        return ""
+    return " ".join(text.split())[:MAX_DIAGNOSTIC_CHARS]
+
+
+def describe_graphql_errors(payload) -> str:
+    """Summarise the `errors` array of a GraphQL response ("" if there is none)."""
+    errors = payload.get("errors") if isinstance(payload, dict) else None
+    if not errors:
+        return ""
+    parts = []
+    for error in errors if isinstance(errors, list) else [errors]:
+        if isinstance(error, dict):
+            message = str(error.get("message", error))
+            code = (error.get("extensions") or {}).get("code")
+            parts.append(f"{message} [{code}]" if code else message)
+        else:
+            parts.append(str(error))
+    return "; ".join(parts)[:MAX_DIAGNOSTIC_CHARS]
+
 
 class PodimoClient:
     def __init__(self, username: str, password: str, region: str, locale: str):
@@ -62,13 +103,20 @@ class PodimoClient:
                                         json={"query": query, "variables": variables},
                                         timeout=(6.05, 30)
                                     )
+        name = operation_name(query)
         if response is None:
-            raise RuntimeError(f"Could not receive response for query: {query.strip()[:30]}...")
+            raise RuntimeError(f"Could not receive response for query: {name}")
         if response.status_code != 200:
-            raise RuntimeError(f"Podimo returned an error code. Response code was: {response.status_code} for query \"{query.strip()[:30]}...\"")
-        result = response.json()["data"]
+            raise RuntimeError(f"Podimo returned an error code. Response code was: {response.status_code} for query \"{name}\" (body: {body_snippet(response)})")
+        try:
+            payload = response.json()
+        except ValueError:
+            raise RuntimeError(f"Podimo returned a non-JSON response (HTTP 200) for query {name} (body: {body_snippet(response)})")
+        result = payload.get("data") if isinstance(payload, dict) else None
         if result is None:
-            raise RuntimeError(f"Podimo returned no valid data for query {query.strip()[:30]}")
+            # HTTP 200 with `data: null` means GraphQL itself failed; the reason
+            # is in `errors`, which used to be thrown away.
+            raise RuntimeError(f"Podimo returned no valid data for query {name}: {describe_graphql_errors(payload) or 'no errors reported'}")
         return result
 
     # This gets the authentication token that is required for subsequent requests
@@ -119,8 +167,14 @@ class PodimoClient:
 
 
     async def podimoLogin(self, scraper):
-            await self.getPreregisterToken(scraper)
-            await self.getOnboardingId(scraper)
+            # These two steps are anonymous: the user's password has not been
+            # sent yet, so whatever goes wrong here is Podimo's (or the
+            # network's) problem and must not be reported as bad credentials.
+            try:
+                await self.getPreregisterToken(scraper)
+                await self.getOnboardingId(scraper)
+            except Exception as e:
+                raise PodimoUnavailableError(str(e) or repr(e)) from e
 
             headers = self.generateHeaders(self.preauth_token)
             logging.debug(f"AuthorizationAuthorize user: {self.username}")
