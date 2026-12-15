@@ -49,12 +49,16 @@ class FakeScraper:
         raise AssertionError(f"unexpected query: {query[:60]}")
 
 
-# What we believe Podimo returned: HTTP 200, `data: null`, reason in `errors`.
+# Podimo's real answer to the anonymous pre-register query, captured 2026-12-15.
 PREREGISTER_FAILS = FakeResponse(200, {
     "data": None,
-    "errors": [{"message": "Unknown argument \"currentCountry\" on field "
-                           "\"tokenWithPreregisterUser\"",
-                "extensions": {"code": "GRAPHQL_VALIDATION_FAILED"}}],
+    "errors": [{
+        "message": "Guest sign-in is disabled",
+        "locations": [{"line": 1, "column": 139}],
+        "path": ["tokenWithPreregisterUser"],
+        "extensions": {"exception": {"code": "guest_signin_disabled",
+                                     "message": "Guest sign-in is disabled"}},
+    }],
 })
 
 
@@ -70,8 +74,8 @@ class PostErrorReporting(unittest.IsolatedAsyncioTestCase):
         msg = str(ctx.exception)
         self.assertIn("no valid data", msg)
         self.assertIn("AuthorizationPreregisterUser", msg)
-        self.assertIn("Unknown argument", msg)
-        self.assertIn("GRAPHQL_VALIDATION_FAILED", msg)
+        self.assertIn("Guest sign-in is disabled", msg)
+        self.assertIn("guest_signin_disabled", msg)
 
     async def test_non_200_includes_a_body_snippet(self):
         resp = FakeResponse(403, None, text="<html>Just a moment...</html>")

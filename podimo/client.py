@@ -61,7 +61,10 @@ def describe_graphql_errors(payload) -> str:
     for error in errors if isinstance(errors, list) else [errors]:
         if isinstance(error, dict):
             message = str(error.get("message", error))
-            code = (error.get("extensions") or {}).get("code")
+            # Podimo nests the code as extensions.exception.code; other GraphQL
+            # servers use extensions.code.
+            extensions = error.get("extensions") or {}
+            code = extensions.get("code") or (extensions.get("exception") or {}).get("code")
             parts.append(f"{message} [{code}]" if code else message)
         else:
             parts.append(str(error))
