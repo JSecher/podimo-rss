@@ -10,8 +10,8 @@ This is a fork of [ThijsRay/podimo](https://github.com/ThijsRay/podimo) by Thijs
 
 ## Recommended installation for self-hosting
 Make sure you have a recent Python 3 version installed, as this is required for the steps below.
-`ffmpeg` must also be installed and available on `PATH` — it's used to transcode episodes that
-Podimo only serves as an HLS stream into a plain MP3 (already included in the Docker image).
+`ffmpeg` must also be installed and available on `PATH` — it's used to turn episodes that
+Podimo only serves as an HLS stream into audio files (already included in the Docker image).
 
 1. Clone this repository and enter the newly created directory
 ```sh
@@ -61,6 +61,21 @@ docker run --rm \
 
 ## Configuration
 A complete list of all configuration options can be found in the [.env.example file](.env.example)
+
+## Episode audio
+Episodes that Podimo only serves as an HLS stream are linked in the feed as `.m4a` files. These
+contain Podimo's own AAC audio (the highest-bitrate version), repackaged without re-encoding, so
+they cost little CPU and players can seek in them.
+
+The tool fetches the whole episode before it sends the first byte. For a very long episode on a
+slow connection, your podcast app or reverse proxy may give up waiting. The preparation carries on
+regardless, so try the download again a little later, or raise the proxy's read timeout.
+
+Finished files are kept in `CACHE_DIR/episodes` for a day, up to 2 GB in total
+(`EPISODE_CACHE_TIME`, `EPISODE_CACHE_SIZE_MB`).
+
+Set `STREAM_FORMAT=mp3` to get MP3 instead, transcoded while it downloads. `.mp3` links that your
+podcast app has already stored keep working either way.
 
 ## Bot detection
 Depending on your usage patterns, it might be necessary to bypass Podimo's anti-bot mechanisms.

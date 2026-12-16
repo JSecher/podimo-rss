@@ -35,6 +35,7 @@ from podimo.config import *
 from podimo.utils import (generateHeaders, randomHexId, set_itunes_image, is_hls_url,
                           strip_xml_illegal_chars)
 import podimo.cache as cache
+import podimo.m4a as m4a
 import cloudscraper
 import traceback
 
@@ -267,6 +268,7 @@ async def serve_feed(username, password, podcast_id, region, locale):
 
 
 @app.route("/audio/<string:podcast_id>/<string:episode_id>.mp3")
+@app.route("/audio/<string:podcast_id>/<string:episode_id>.m4a")
 async def serve_basic_auth_audio(podcast_id, episode_id):
     if LOCAL_CREDENTIALS:
         args = request.args
@@ -337,6 +339,20 @@ async def serve_audio(username, password, podcast_id, episode_id, region=None, l
         # Shouldn't normally happen since we only ever point enclosures
         # here for HLS episodes, but handle it gracefully regardless.
         return redirect(url)
+
+    wants_m4a = request.path.endswith(".m4a")
+    path = m4a.cached(url) if wants_m4a else None
+    if path is not None:
+        return await m4a.send(path)
+    if request.method == "HEAD":
+        # Don't fetch a whole episode to answer HEAD; its size is unknown until then
+        return Response(None, mimetype=m4a.MIMETYPE if wants_m4a else "audio/mpeg")
+    if wants_m4a:
+        try:
+            path = await m4a.prepare(url, f"'{title}' ({episode_id})", locale, resolve_hls_url)
+        except Exception:
+            return Response("Something went wrong while preparing the episode", 500, {})
+        return await m4a.send(path)
 
     logging.info(f"Transcoding HLS episode '{title}' ({episode_id}) for podcast {podcast_id}")
     body = stream_hls_episode_as_mp3(url, locale, resolve_hls_url)
@@ -525,7 +541,7 @@ def build_audio_proxy_url(podcast_id, episode_id, username, password, region, lo
     episode_id = quote(str(episode_id), safe="")
     region = quote(str(region), safe="")
     locale = quote(str(locale), safe="")
-    path = f"/audio/{podcast_id}/{episode_id}.mp3?region={region}&locale={locale}"
+    path = f"/audio/{podcast_id}/{episode_id}.{STREAM_FORMAT}?region={region}&locale={locale}"
     if LOCAL_CREDENTIALS:
         return f"{PODIMO_PROTOCOL}://{PODIMO_HOSTNAME}{path}"
     username = quote(str(username), safe="")
@@ -553,10 +569,10 @@ async def addFeedEntry(fg, episode, session, locale, podcast_id, username, passw
         # straight into ffmpeg with no extension/mime hint, which can't
         # auto-detect an HLS manifest from a raw byte stream and fails with
         # "Invalid data found when processing input". Point the enclosure at
-        # our own proxy, which resolves and transcodes the HLS stream into a
-        # plain MP3 on the fly instead.
+        # our own proxy, which resolves the HLS stream and serves it as one
+        # M4A or MP3 file instead.
         enclosure_url = build_audio_proxy_url(podcast_id, episode["id"], username, password, region, locale)
-        fe.enclosure(enclosure_url, 0, "audio/mpeg")
+        fe.enclosure(enclosure_url, 0, m4a.MIMETYPE if STREAM_FORMAT == "m4a" else "audio/mpeg")
         return
 
     content_length, content_type = await urlHeadInfo(session, episode['id'], url, locale)
@@ -638,6 +654,9 @@ Configuration:
 - TOKEN_CACHE_TIME: {TOKEN_CACHE_TIME} sec
 - PODCAST_CACHE_TIME: {PODCAST_CACHE_TIME} sec
 - HEAD_CACHE_TIME: {HEAD_CACHE_TIME} sec
+- STREAM_FORMAT: {STREAM_FORMAT}
+- EPISODE_CACHE_TIME: {EPISODE_CACHE_TIME} sec
+- EPISODE_CACHE_SIZE_MB: {EPISODE_CACHE_SIZE_MB}
 - BLOCKING: {BLOCKED}
 """)
     asyncio.run(main())

@@ -44,9 +44,19 @@ SCRAPER_API = config.get("SCRAPER_API", None)
 CACHE_DIR = os.path.abspath(str(config.get("CACHE_DIR", "./cache")))
 BLOCK_LIST_FILE = str(config.get("BLOCK_LIST_FILE", "./.block-list"))
 
-# Path to the ffmpeg binary, used to transcode episodes that Podimo only
-# serves as an HLS stream into a plain MP3 that podcast apps can download.
+# Path to the ffmpeg binary, used to turn episodes that Podimo only serves as
+# an HLS stream into an M4A or MP3 file that podcast apps can download.
 FFMPEG_PATH = str(config.get("FFMPEG_PATH", "ffmpeg"))
+
+# What feeds link HLS episodes to: "m4a" (Podimo's AAC, repackaged without
+# re-encoding) or "mp3" (transcoded on the fly)
+STREAM_FORMAT = str(config.get("STREAM_FORMAT", "m4a")).lower()
+if STREAM_FORMAT not in ("m4a", "mp3"):
+    raise ValueError(f"STREAM_FORMAT must be m4a or mp3, not {STREAM_FORMAT!r}")
+
+# How long a prepared M4A episode is kept, and how much disk they may use together
+EPISODE_CACHE_TIME = int(config.get("EPISODE_CACHE_TIME", 60 * 60 * 24))  # seconds = 1 day by default
+EPISODE_CACHE_SIZE_MB = int(config.get("EPISODE_CACHE_SIZE_MB", 2048))
 
 # Enable extra logging in debugging mode
 DEBUG = bool(str(config.get("DEBUG", None)).lower() in ['true', '1', 't', 'y', 'yes'])
