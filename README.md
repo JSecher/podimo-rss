@@ -6,6 +6,8 @@ Podimo is a proprietary podcasting player that enables you to listen to various 
 This tool allows you to stream Podimo podcasts with your preferred podcast player, without having to use the Podimo app.
 </div>
 
+This is a fork of [ThijsRay/podimo](https://github.com/ThijsRay/podimo) by Thijs Raymakers, which is now archived.
+
 ## Recommended installation for self-hosting
 Make sure you have a recent Python 3 version installed, as this is required for the steps below.
 `ffmpeg` must also be installed and available on `PATH` — it's used to transcode episodes that
@@ -13,8 +15,8 @@ Podimo only serves as an HLS stream into a plain MP3 (already included in the Do
 
 1. Clone this repository and enter the newly created directory
 ```sh
-git clone https://github.com/ThijsRay/podimo
-cd podimo
+git clone https://github.com/JSecher/podimo-rss
+cd podimo-rss
 ```
 
 2. Get the latest update and install it as a service with
@@ -40,7 +42,7 @@ A complete list of all configuration options can be found in the [.env.example f
 1. Pull the Docker image with
 
 ```sh
-docker pull ghcr.io/thijsray/podimo:latest
+docker pull ghcr.io/jsecher/podimo-rss:latest
 ```
 
 2. Run the Docker image.
@@ -52,7 +54,7 @@ docker run --rm \
     -e PODIMO_BIND_HOST=0.0.0.0:12104 \
     -p 12104:12104 \
     -v $(pwd)/cache:/src/cache \
-    ghcr.io/thijsray/podimo:latest
+    ghcr.io/jsecher/podimo-rss:latest
 ```
 
 3. Visit http://localhost:12104. You should see the site now!

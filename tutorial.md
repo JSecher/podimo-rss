@@ -25,7 +25,7 @@ sudo apt-get install git libxml2-dev libxslt-dev python3-venv -y
 export EDITOR=nano
 ```
 
-6. Now follow step 1 and 2 from the README file, which can be found [here](https://github.com/ThijsRay/podimo)
+6. Now follow step 1 and 2 from the README file, which can be found [here](https://github.com/JSecher/podimo-rss)
 
 ### Finetuning your configuration before launch
 7. Good work! Now go to [ScraperAPI](https://scraperapi.com) and create a free account. After signing up you'll immediately see an API key. Copy this for later use.
@@ -75,7 +75,7 @@ Done! If all went well you can now enter YOURIPADDRESS:12104 into your browser a
 make logs
 ```
 
-17. If you want to update the tool, type the following while being in the /podimo folder:
+17. If you want to update the tool, type the following while being in the /podimo-rss folder:
 
 ```sh
 make update
