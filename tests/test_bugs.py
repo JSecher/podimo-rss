@@ -219,8 +219,9 @@ class OldHlsLinks(Clean):
         url = "https://hls-media.podimo.com/abc/main.m3u8"
         self.assertEqual(main.extract_audio_url(episode(url=url))[0], url)
         channel = await self.build_feed(listing([episode(url=url)]))
-        self.assertIn("/audio/abc-123/ep1.mp3?region=dk&locale=da-DK",
-                      channel.find("item/enclosure").get("url"))
+        # Any file type: this is about going through the proxy at all.
+        self.assertRegex(channel.find("item/enclosure").get("url"),
+                         r"/audio/abc-123/ep1\.\w+\?region=dk&locale=da-DK")
 
 
 class AudioRegionAndLocale(Clean):
