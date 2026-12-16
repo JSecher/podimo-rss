@@ -9,7 +9,7 @@ This tool allows you to stream Podimo podcasts with your preferred podcast playe
 This is a fork of [ThijsRay/podimo](https://github.com/ThijsRay/podimo) by Thijs Raymakers, which is now archived.
 
 ## Recommended installation for self-hosting
-Make sure you have a recent Python 3 version installed, as this is required for the steps below.
+Make sure you have Python 3.10 or newer installed, as this is required for the steps below.
 `ffmpeg` must also be installed and available on `PATH` — it's used to turn episodes that
 Podimo only serves as an HLS stream into audio files (already included in the Docker image).
 
