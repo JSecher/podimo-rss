@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import main  # noqa: E402
 from podimo import cache  # noqa: E402
-from podimo.client import PodimoClient  # noqa: E402
+from podimo.client import PodimoClient, PodimoUnavailableError  # noqa: E402
 
 
 class FakeResponse:
@@ -49,17 +49,16 @@ class FakeScraper:
         raise AssertionError(f"unexpected query: {query[:60]}")
 
 
-# Podimo's real answer to the anonymous pre-register query, captured 2026-12-15.
-PREREGISTER_FAILS = FakeResponse(200, {
-    "data": None,
-    "errors": [{
-        "message": "Guest sign-in is disabled",
-        "locations": [{"line": 1, "column": 139}],
-        "path": ["tokenWithPreregisterUser"],
-        "extensions": {"exception": {"code": "guest_signin_disabled",
-                                     "message": "Guest sign-in is disabled"}},
-    }],
-})
+def graphql_error(message, code):
+    """A failed reply in the shape Podimo uses (seen for guest_signin_disabled)."""
+    return FakeResponse(200, {
+        "data": None,
+        "errors": [{"message": message, "extensions": {"exception": {"code": code}}}],
+    })
+
+
+def login_ok(token="secret-token"):
+    return FakeResponse(200, {"data": {"tokenWithCredentials": {"token": token}}})
 
 
 def make_client():
@@ -67,37 +66,64 @@ def make_client():
 
 
 class PostErrorReporting(unittest.IsolatedAsyncioTestCase):
+    async def login_error(self, response):
+        scraper = FakeScraper({"AuthorizationAuthorize": response})
+        with self.assertRaises(PodimoUnavailableError) as ctx:
+            await make_client().podimoLogin(scraper)
+        return str(ctx.exception)
+
     async def test_graphql_errors_are_included_in_the_exception(self):
-        scraper = FakeScraper({"AuthorizationPreregisterUser": PREREGISTER_FAILS})
-        with self.assertRaises(RuntimeError) as ctx:
-            await make_client().getPreregisterToken(scraper)
-        msg = str(ctx.exception)
+        msg = await self.login_error(graphql_error("Argument Validation Error", "bad_request"))
         self.assertIn("no valid data", msg)
-        self.assertIn("AuthorizationPreregisterUser", msg)
-        self.assertIn("Guest sign-in is disabled", msg)
-        self.assertIn("guest_signin_disabled", msg)
+        self.assertIn("AuthorizationAuthorize", msg)
+        self.assertIn("Argument Validation Error", msg)
+        self.assertIn("bad_request", msg)
 
     async def test_non_200_includes_a_body_snippet(self):
-        resp = FakeResponse(403, None, text="<html>Just a moment...</html>")
-        scraper = FakeScraper({"AuthorizationPreregisterUser": resp})
-        with self.assertRaises(RuntimeError) as ctx:
-            await make_client().getPreregisterToken(scraper)
-        self.assertIn("403", str(ctx.exception))
-        self.assertIn("Just a moment", str(ctx.exception))
+        msg = await self.login_error(FakeResponse(403, None, text="<html>Just a moment...</html>"))
+        self.assertIn("403", msg)
+        self.assertIn("Just a moment", msg)
 
     async def test_non_json_200_is_reported_not_raised_as_valueerror(self):
-        resp = FakeResponse(200, None, text="<html>maintenance</html>")
-        scraper = FakeScraper({"AuthorizationPreregisterUser": resp})
-        with self.assertRaises(RuntimeError) as ctx:
-            await make_client().getPreregisterToken(scraper)
-        self.assertIn("maintenance", str(ctx.exception))
+        msg = await self.login_error(FakeResponse(200, None, text="<html>maintenance</html>"))
+        self.assertIn("maintenance", msg)
 
     async def test_long_bodies_are_truncated(self):
-        resp = FakeResponse(500, None, text="x" * 5000)
-        scraper = FakeScraper({"AuthorizationPreregisterUser": resp})
-        with self.assertRaises(RuntimeError) as ctx:
-            await make_client().getPreregisterToken(scraper)
-        self.assertLess(len(str(ctx.exception)), 600)
+        msg = await self.login_error(FakeResponse(500, None, text="x" * 5000))
+        self.assertLess(len(msg), 600)
+
+
+class LoginRequest(unittest.IsolatedAsyncioTestCase):
+    async def test_login_is_one_direct_request_without_guest_token(self):
+        scraper = mock.Mock()
+        scraper.post.return_value = login_ok()
+        await make_client().podimoLogin(scraper)
+        scraper.post.assert_called_once()
+        kwargs = scraper.post.call_args.kwargs
+        self.assertNotIn("authorization", kwargs["headers"])
+        self.assertEqual(kwargs["json"]["variables"],
+                         {"email": "someone@example.com", "password": "pw", "locale": "da-DK"})
+
+
+class StaleToken(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        cache.TOKENS.clear()
+        cache.podcast_cache.clear()
+
+    async def fetch_with_error(self, code):
+        client = make_client()
+        client.token = "old"
+        cache.insertIntoTokenCache(client.key, client.token)
+        scraper = FakeScraper({"ChannelEpisodesQuery": graphql_error("nope", code)})
+        with self.assertRaises(RuntimeError):
+            await client.getPodcasts("abc-123", scraper)
+        return client.key in cache.TOKENS
+
+    async def test_unauthorized_evicts_the_cached_token(self):
+        self.assertFalse(await self.fetch_with_error("unauthorized"))
+
+    async def test_other_errors_keep_the_cached_token(self):
+        self.assertTrue(await self.fetch_with_error("internal_error"))
 
 
 @contextmanager
@@ -131,34 +157,26 @@ class FeedStatusCodes(unittest.IsolatedAsyncioTestCase):
                 headers=basic_auth("someone@example.com,dk,da-DK", "pw"),
             )
 
-    async def test_podimo_failing_before_credentials_is_503_not_401(self):
-        # The pre-register / onboarding steps never see the user's password, so
-        # a failure there can't be a credentials problem.
-        resp = await self.get_feed(FakeScraper({"AuthorizationPreregisterUser": PREREGISTER_FAILS}))
+    async def test_unrecognised_login_error_is_503_not_401(self):
+        resp = await self.get_feed(FakeScraper({
+            "AuthorizationAuthorize": graphql_error("boom", "something_new")}))
         self.assertEqual(resp.status_code, 503)
         self.assertIn("Retry-After", resp.headers)
         self.assertNotIn("correct credentials", (await resp.get_data(as_text=True)))
 
-    async def test_onboarding_failure_is_also_503(self):
-        ok = FakeResponse(200, {"data": {"tokenWithPreregisterUser": {"token": "t"}}})
-        bad = FakeResponse(200, {"data": None, "errors": [{"message": "boom"}]})
-        resp = await self.get_feed(FakeScraper({
-            "AuthorizationPreregisterUser": ok, "OnboardingQuery": bad}))
-        self.assertEqual(resp.status_code, 503)
-
     async def test_rejected_credentials_still_401(self):
-        ok = FakeResponse(200, {"data": {"tokenWithPreregisterUser": {"token": "t"}}})
-        onboarding = FakeResponse(200, {"data": {"userOnboardingFlow": {"id": "o"}}})
-        rejected = FakeResponse(200, {"data": {"tokenWithCredentials": None}})
         resp = await self.get_feed(FakeScraper({
-            "AuthorizationPreregisterUser": ok,
-            "OnboardingQuery": onboarding,
-            "AuthorizationAuthorize": rejected}))
+            "AuthorizationAuthorize": graphql_error("Invalid password", "invalid_password")}))
+        self.assertEqual(resp.status_code, 401)
+
+    async def test_missing_token_is_401(self):
+        resp = await self.get_feed(FakeScraper({
+            "AuthorizationAuthorize": FakeResponse(200, {"data": {"tokenWithCredentials": None}})}))
         self.assertEqual(resp.status_code, 401)
 
     async def test_audio_route_also_answers_503(self):
         client = main.app.test_client()
-        with patched_scraper(FakeScraper({"AuthorizationPreregisterUser": PREREGISTER_FAILS})):
+        with patched_scraper(FakeScraper({"AuthorizationAuthorize": FakeResponse(503, None, text="down")})):
             resp = await client.get(
                 "/audio/abc-123/ep1.mp3?region=dk&locale=da-DK",
                 headers=basic_auth("someone@example.com", "pw"),
@@ -175,11 +193,7 @@ class LoginLogging(unittest.IsolatedAsyncioTestCase):
         cache.TOKENS.clear()
 
     async def test_successful_login_is_logged_at_info_without_the_email(self):
-        scraper = FakeScraper({
-            "AuthorizationPreregisterUser": FakeResponse(200, {"data": {"tokenWithPreregisterUser": {"token": "t"}}}),
-            "OnboardingQuery": FakeResponse(200, {"data": {"userOnboardingFlow": {"id": "o"}}}),
-            "AuthorizationAuthorize": FakeResponse(200, {"data": {"tokenWithCredentials": {"token": "secret-token"}}}),
-        })
+        scraper = FakeScraper({"AuthorizationAuthorize": login_ok()})
         with self.assertLogs(level="INFO") as logs:
             client = await main.check_auth("someone@example.com", "pw", "dk", "da-DK", scraper)
         self.assertIsNotNone(client)

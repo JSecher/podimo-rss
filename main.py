@@ -85,9 +85,8 @@ You need to login with the correct credentials for Podimo.
 
 def podimo_unavailable():
     return Response(
-        "503 Service Unavailable.\nPodimo did not accept the login request "
-        "(this is not a problem with your credentials). See the server log "
-        "for details.\n",
+        "503 Service Unavailable.\nThe Podimo login failed, and not because "
+        "of a recognised wrong password. See the server log for details.\n",
         503,
         {"Content-Type": "text/plain", "Retry-After": "300"},
     )
@@ -120,9 +119,9 @@ async def check_auth(username, password, region, locale, scraper):
         return client
 
     except PodimoUnavailableError as e:
-        # Failed before the user's password was sent: not a credentials problem,
-        # so let the caller answer with 503 instead of a misleading 401.
-        logging.error(f"Podimo login unavailable (failed before credentials were sent): {e}")
+        # Not a recognised credentials problem, so let the caller answer with
+        # 503 instead of a misleading 401.
+        logging.error(f"Podimo login unavailable: {e}")
         raise
     except Exception as e:
         logging.error(f"An error occurred: {e}")

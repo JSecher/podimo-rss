@@ -58,7 +58,7 @@ PODIMO_PASSWORD = config.get("PODIMO_PASSWORD", None)
 
 # Podimo's API uses GraphQL. This variable defines the endpoint where
 # the API can be found.
-GRAPHQL_URL = "https://podimo.com/graphql"
+GRAPHQL_URL = "https://graphql.pdm-gateway.com/graphql"
 
 # Whether login tokens should be cached on disk, or only in memory
 STORE_TOKENS_ON_DISK = bool(str(config.get("STORE_TOKENS_ON_DISK", True)).lower() in ['true', '1', 't', 'y', 'yes'])
