@@ -22,6 +22,7 @@ from random import choice
 from hashlib import sha256
 from urllib.parse import urlparse
 import asyncio
+import re
 from functools import wraps, partial
 
 def randomHexId(length: int):
@@ -77,6 +78,21 @@ def is_hls_url(url):
     if not url:
         return False
     return urlparse(url).path.lower().endswith(".m3u8")
+
+
+# Anything outside what XML 1.0 allows, mostly control characters. A single one
+# in a title or description makes lxml reject the whole feed.
+XML_ILLEGAL_CHARS = re.compile(r"[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\U00010000-\U0010FFFF]")
+
+def strip_xml_illegal_chars(value):
+    """Return a copy of a (nested) API response without those characters."""
+    if isinstance(value, str):
+        return XML_ILLEGAL_CHARS.sub("", value)
+    if isinstance(value, dict):
+        return {k: strip_xml_illegal_chars(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [strip_xml_illegal_chars(v) for v in value]
+    return value
 
 
 def async_wrap(func):

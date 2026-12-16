@@ -25,14 +25,15 @@ from os import getenv
 from podimo.client import PodimoClient, PodimoUnavailableError
 from feedgen.feed import FeedGenerator
 from mimetypes import guess_type
-from aiohttp import ClientSession, CookieJar, ClientTimeout
+from aiohttp import ClientSession, CookieJar, ClientTimeout, ClientError
 from quart import Quart, Response, render_template, request, redirect
 from hashlib import sha256
 from hypercorn.config import Config
 from hypercorn.asyncio import serve
 from urllib.parse import quote
 from podimo.config import *
-from podimo.utils import generateHeaders, randomHexId, set_itunes_image, is_hls_url
+from podimo.utils import (generateHeaders, randomHexId, set_itunes_image, is_hls_url,
+                          strip_xml_illegal_chars)
 import podimo.cache as cache
 import cloudscraper
 import traceback
@@ -66,8 +67,11 @@ a tool like https://gchq.github.io/CyberChef/#recipe=URL_Encode(true)
 def allow_cors(response):
     response.headers.set('Access-Control-Allow-Origin', '*')
     response.headers.set('Access-Control-Allow-Methods', 'GET, POST')
-    response.headers.set('Cache-Control', 'max-age=900')
-    logging.debug(f"Incoming {request.method} request for '{request.url}' from User-Agent {request.user_agent} at {request.remote_addr}.")
+    # An error must not be cached: a retry a minute later may well succeed.
+    response.headers.set('Cache-Control', 'max-age=900' if response.status_code < 400 else 'no-store')
+    # Nothing generates URLs with a password in the path, but one can still be requested.
+    url = re.sub(r"/(feed|audio)/[^?]+/[^?]+/", r"/\1/<redacted>/", request.url)
+    logging.debug(f"Incoming {request.method} request for '{url}' from User-Agent {request.user_agent} at {request.remote_addr}.")
     return response
 
 def authenticate():
@@ -174,7 +178,7 @@ async def index():
                 password = quote(str(password), safe="")             
                 url = f"{PODIMO_PROTOCOL}://{username}:{password}@{PODIMO_HOSTNAME}/feed/{podcast_id}.xml?{randomHexId(10)}&region={region}&locale={locale}"
             
-            logging.debug(f"Created an URL: {url}.")
+            logging.debug(f"Created a feed URL for podcast {podcast_id}.")
             return await render_template("feed_location.html", url=url)
 
     return await render_template("index.html", error=error, locales=LOCALES, regions=REGIONS, need_credentials=not(LOCAL_CREDENTIALS))
@@ -218,7 +222,6 @@ def token_key(username, password):
     return key
 
 
-@app.route("/feed/<string:username>/<string:password>/<string:podcast_id>.xml")
 async def serve_feed(username, password, podcast_id, region, locale):
     
     logging.debug(f"Feed request for podcast {podcast_id} from IP {request.remote_addr} with User-Agent:{request.user_agent}.")
@@ -276,10 +279,13 @@ async def serve_basic_auth_audio(podcast_id, episode_id):
             return authenticate()
         else:
             username, region, locale = split_username_region_locale(auth.username)
+            # In enclosure links the username is only the e-mail address, and
+            # region and locale are in the query string.
+            region = request.args.get("region") or region
+            locale = request.args.get("locale") or locale
             return await serve_audio(username, auth.password, podcast_id, episode_id, region, locale)
 
 
-@app.route("/audio/<string:username>/<string:password>/<string:podcast_id>/<string:episode_id>.mp3")
 async def serve_audio(username, password, podcast_id, episode_id, region=None, locale=None):
     if region is None:
         region = request.args.get("region")
@@ -305,7 +311,7 @@ async def serve_audio(username, password, podcast_id, episode_id, region=None, l
             if not client:
                 raise PermissionError("authentication failed")
             if force_refresh:
-                cache.podcast_cache.pop(podcast_id, None)
+                cache.podcast_cache.pop(client.podcast_cache_key(podcast_id), None)
             data = await client.getPodcasts(podcast_id, scraper)
         episode = next((e for e in data["episodes"] if e["id"] == episode_id), None)
         if episode is None:
@@ -467,31 +473,36 @@ async def urlHeadInfo(session, id, url, locale):
 
     retries = 3  # Number of retries
     timeout = ClientTimeout(total=10)  # 10 seconds timeout for each try
+    guessed_type, _ = guess_type(url)
 
     for attempt in range(retries):
         try:
-            logging.debug(f"HEAD request to {url} (Attempt {attempt + 1})")
+            logging.debug(f"HEAD request for episode {id} (Attempt {attempt + 1})")
             async with session.head(url, allow_redirects=True,
                                     headers=generateHeaders(None, locale),
                                     timeout=timeout) as response:
-                content_length = 0
-                content_type, _ = guess_type(url)
-                if 'content-length' in response.headers:
-                    content_length = response.headers['content-length']
-                if content_type is None and 'content-type' in response.headers:
-                    content_type = response.headers['content-type']
-                else:
-                    content_type = 'audio/mpeg'
+                if response.status >= 400:
+                    # These headers describe the error response, not the episode.
+                    logging.warning(f"HEAD request for episode {id} returned {response.status}")
+                    break
+                content_length = response.headers.get('content-length', 0)
+                content_type = guessed_type or response.headers.get('content-type', 'audio/mpeg')
                 cache.insertIntoHeadCache(id, content_length, content_type)
                 return (content_length, content_type)
 
         except asyncio.TimeoutError:
             if attempt < retries - 1:
-                logging.info(f"Retrying HEAD request to {url} (Attempt {attempt + 2})")
+                logging.info(f"Retrying HEAD request for episode {id} (Attempt {attempt + 2})")
                 await asyncio.sleep(1)  # Wait for 1 second before retrying
             else:
-                logging.error(f"All retries failed for HEAD request to {url}")
-                raise  # Re-raise the last exception if all retries fail
+                logging.error(f"All retries failed for HEAD request for episode {id}")
+        except ClientError as e:
+            logging.error(f"HEAD request for episode {id} failed: {type(e).__name__}")
+            break
+
+    # The size is optional, so don't fail the whole feed over it. Nothing is
+    # cached, so the next feed request tries again.
+    return (0, guessed_type or 'audio/mpeg')
 
 
 
@@ -506,16 +517,6 @@ def extract_audio_url(episode):
         if episode["streamMedia"]:
             url = episode["streamMedia"]["url"]
             duration = episode["streamMedia"]["duration"]
-
-    if url and is_hls_url(url):
-        # Some older Podimo CDN URLs expose a direct MP3 next to the HLS
-        # manifest via this string substitution. Newer episodes (signed
-        # media-cdn-episodes.podimo.com manifests) don't match this pattern,
-        # so it's best-effort; addFeedEntry proxies/transcodes the HLS
-        # stream itself when it doesn't apply.
-        direct = url.replace("hls-media", "audios").replace("/main.m3u8", ".mp3")
-        if direct != url and not is_hls_url(direct):
-            url = direct
 
     return url, duration
 
@@ -535,7 +536,8 @@ def build_audio_proxy_url(podcast_id, episode_id, username, password, region, lo
 async def addFeedEntry(fg, episode, session, locale, podcast_id, username, password, region):
     fe = fg.add_entry()
     fe.guid(episode["id"])
-    fe.title(episode["title"])
+    # feedgen rejects the whole feed if an item has no title and no description.
+    fe.title(episode["title"] or "Untitled")
     fe.description(episode["description"])
     fe.pubDate(episode.get("publishDatetime", episode.get("datetime")))
     set_itunes_image(fe.podcast, episode["imageUrl"])
@@ -568,40 +570,22 @@ async def podcastsToRss(podcast_id, data, locale, username, password, region):
     fg = FeedGenerator()
     fg.load_extension("podcast")
 
+    data = strip_xml_illegal_chars(data)
     podcast = data["podcast"]
     episodes = data["episodes"]
 
-    if len(episodes) > 0:
-        last_episode = episodes[0]
-        title = podcast["title"]
-        if podcast["title"] is None:
-            title = last_episode["podcastName"]
-        fg.title(title)
+    # A show can have no episodes, so there is not always one to fall back on.
+    last_episode = episodes[0] if episodes else {}
+    title = podcast["title"] or last_episode.get("podcastName") or podcast_id
+    fg.title(title)
+    fg.description(podcast["description"] or title)
+    fg.link(href=f"https://podimo.com/shows/{podcast_id}", rel="alternate")
+    fg.image(podcast["images"]["coverImageUrl"] or last_episode.get("imageUrl"))
+    fg.language(podcast["language"] or locale)
+    fg.podcast.itunes_author(podcast["authorName"] or last_episode.get("artist"))
 
-        if podcast["description"]:
-            fg.description(podcast["description"])
-        else:
-            fg.description(title)
-
-        fg.link(href=f"https://podimo.com/shows/{podcast_id}", rel="alternate")
-
-        image = podcast["images"]["coverImageUrl"]
-        if image is None:
-            image = last_episode['imageUrl']
-        fg.image(image)
-
-        language = podcast["language"]
-        if language is None:
-            language = locale
-        fg.language(language)
-
-        artist = podcast["authorName"]
-        if artist is None:
-            artist = last_episode["artist"]
-        fg.podcast.itunes_author(artist)
-
-        if not PUBLIC_FEEDS:
-            fg.podcast.itunes_block(True)
+    if not PUBLIC_FEEDS:
+        fg.podcast.itunes_block(True)
 
     async with ClientSession() as session:
         for chunk in chunks(episodes, 5):
@@ -631,7 +615,7 @@ async def spawn_web_server():
 async def main():
     if HTTP_PROXY:
         global proxies
-        logging.info(f"Running with https proxy defined in environmental variable HTTP_PROXY: {HTTP_PROXY}")
+        logging.info("Running with https proxy defined in environmental variable HTTP_PROXY")
         proxies['https'] = HTTP_PROXY
     tasks = [spawn_web_server()]
     await asyncio.gather(*tasks)
@@ -641,14 +625,14 @@ if __name__ == "__main__":
         logging.info(f"""Spawning server on {PODIMO_BIND_HOST}
 Configuration: 
 - DEBUG: {DEBUG}
-- LOCAL CREDENTIALS: {LOCAL_CREDENTIALS} ({PODIMO_EMAIL})
+- LOCAL CREDENTIALS: {LOCAL_CREDENTIALS}
 - PODIMO_HOSTNAME: {PODIMO_HOSTNAME}
 - PODIMO_BIND_HOST: {PODIMO_BIND_HOST}
 - PODIMO_PROTOCOL: {PODIMO_PROTOCOL}
 - PUBLIC_FEEDS: {PUBLIC_FEEDS}
-- HTTP_PROXY: {HTTP_PROXY}
-- ZENROWS_API: {ZENROWS_API}
-- SCRAPER_API: {SCRAPER_API}
+- HTTP_PROXY: {'set' if HTTP_PROXY else 'not set'}
+- ZENROWS_API: {'set' if ZENROWS_API else 'not set'}
+- SCRAPER_API: {'set' if SCRAPER_API else 'not set'}
 - CACHE_DIR: {CACHE_DIR}
 - STORE_TOKENS_ON_DISK: {STORE_TOKENS_ON_DISK}
 - TOKEN_CACHE_TIME: {TOKEN_CACHE_TIME} sec

@@ -121,12 +121,23 @@ class PodimoClient:
             POST_URL = GRAPHQL_URL
         else:
             POST_URL = GRAPHQL_URL
-        response = await async_wrap(scraper.post)(POST_URL,
-                                        headers=headers,
-                                        cookies=self.cookie_jar,
-                                        json={"query": query, "variables": variables},
-                                        timeout=(6.05, 30)
-                                    )
+        try:
+            response = await async_wrap(scraper.post)(POST_URL,
+                                            headers=headers,
+                                            cookies=self.cookie_jar,
+                                            json={"query": query, "variables": variables},
+                                            timeout=(6.05, 30)
+                                        )
+        except Exception as e:
+            # requests quotes the URL, API key included, in its error messages,
+            # and these end up in the log.
+            message = str(e)
+            for secret in (SCRAPER_API, ZENROWS_API):
+                if secret:
+                    message = message.replace(secret, "***")
+            if message == str(e):
+                raise
+            raise RuntimeError(message) from None
         name = operation_name(query)
         if response is None:
             raise RuntimeError(f"Could not receive response for query: {name}")
@@ -147,7 +158,7 @@ class PodimoClient:
 
     async def podimoLogin(self, scraper):
         headers = self.generateHeaders(None)
-        logging.debug(f"AuthorizationAuthorize user: {self.username}")
+        logging.debug("AuthorizationAuthorize")
         query = """
             query AuthorizationAuthorize($email: String!, $password: String!, $locale: String) {
                 tokenWithCredentials(
@@ -175,10 +186,17 @@ class PodimoClient:
             raise ValueError("Invalid Podimo credentials, did not receive token")
         return self.token
 
+    def podcast_cache_key(self, podcast_id):
+        # Per account, because a listing holds signed audio URLs. Per locale,
+        # because that is sent to Podimo and may change the reply. The region is
+        # never sent, so it is left out.
+        return f"{self.key}:{self.locale}:{podcast_id}"
+
     async def getPodcasts(self, podcast_id, scraper):
-        podcast = getCacheEntry(podcast_id, podcast_cache)
+        cache_key = self.podcast_cache_key(podcast_id)
+        podcast = getCacheEntry(cache_key, podcast_cache)
         if podcast:
-            timestamp, _ = podcast_cache[podcast_id]
+            timestamp, _ = podcast_cache[cache_key]
             podcastName = self.getPodcastName(podcast)
             logging.debug(f"Got podcast '{podcastName}' ({podcast_id}) from cache ({int(timestamp-time())} seconds left)")
             return podcast
@@ -260,7 +278,7 @@ class PodimoClient:
                 logging.debug(f"Fetched {numEpisodes} episodes; no more to fetch")
                 break
         
-        insertIntoPodcastCache(podcast_id, fullResult)
+        insertIntoPodcastCache(cache_key, fullResult)
         return fullResult
 
     def getPodcastName (self, podcast):
