@@ -10,8 +10,9 @@ This is a fork of [ThijsRay/podimo](https://github.com/ThijsRay/podimo) by Thijs
 
 ## Recommended installation for self-hosting
 Make sure you have Python 3.10 or newer installed, as this is required for the steps below.
-`ffmpeg` must also be installed and available on `PATH` — it's used to turn episodes that
-Podimo only serves as an HLS stream into audio files (already included in the Docker image).
+You must also install `ffmpeg` and put it on your `PATH`. The tool uses it to turn some episodes
+into audio files. These are the episodes that Podimo only serves as HLS, a format that sends audio
+in small pieces. The Docker image already includes `ffmpeg`.
 
 1. Clone this repository and enter the newly created directory
 ```sh
@@ -30,12 +31,13 @@ make install
 make start
 ```
 
-4. Visit http://localhost:12104. You should see the site now! If you want to reach it from
-other machines, make sure to edit the configuration with
+4. Visit http://localhost:12104. The site opens.
+
+To reach the site from other machines, edit the configuration with this command.
 ```sh
 make config
 ```
-A complete list of all configuration options can be found in the [.env.example file](.env.example)
+The [.env.example file](.env.example) lists all configuration options.
 
 ## Instructions for self-hosting with Docker
 
@@ -46,9 +48,8 @@ docker pull ghcr.io/jsecher/podimo-rss:latest
 ```
 
 2. Run the Docker image.
-Make sure you set the correct environment variables if you want to configure any variables.
-See [.env.example](.env.example) for a full list
-of configuration options.
+If you want to change a setting, set its environment variable.
+See [.env.example](.env.example) for a full list of configuration options.
 ```sh
 docker run --rm \
     -e PODIMO_BIND_HOST=0.0.0.0:12104 \
@@ -57,10 +58,10 @@ docker run --rm \
     ghcr.io/jsecher/podimo-rss:latest
 ```
 
-3. Visit http://localhost:12104. You should see the site now!
+3. Visit http://localhost:12104. The site opens.
 
 ## Configuration
-A complete list of all configuration options can be found in the [.env.example file](.env.example)
+The [.env.example file](.env.example) lists all configuration options.
 
 ## Episode audio
 Episodes that Podimo only serves as an HLS stream are linked in the feed as `.m4a` files. These
@@ -68,7 +69,7 @@ contain Podimo's own AAC audio (the highest-bitrate version), repackaged without
 they cost little CPU and players can seek in them.
 
 The tool fetches the whole episode before it sends the first byte. For a very long episode on a
-slow connection, your podcast app or reverse proxy may give up waiting. The preparation carries on
+slow connection, your podcast app or reverse proxy can give up waiting. The preparation carries on
 regardless, so try the download again a little later, or raise the proxy's read timeout.
 
 Finished files are kept in `CACHE_DIR/episodes` for a day, up to 2 GB in total
@@ -78,8 +79,8 @@ Set `STREAM_FORMAT=mp3` to get MP3 instead, transcoded while it downloads. `.mp3
 podcast app has already stored keep working either way.
 
 ## Bot detection
-Depending on your usage patterns, it might be necessary to bypass Podimo's anti-bot mechanisms.
-This can be done through a Zenrows, ScraperAPI or a generic HTTP proxy.
+Some ways of using the tool trigger Podimo's anti-bot checks. To get past them, use Zenrows,
+ScraperAPI or a generic HTTP proxy.
 
 ### Setting up a Zenrows account
 You can create a free trial account for Zenrows
