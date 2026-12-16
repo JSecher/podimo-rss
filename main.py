@@ -22,7 +22,7 @@ import re
 import sys
 import logging
 from os import getenv
-from podimo.client import PodimoClient
+from podimo.client import PodimoClient, PodimoUnavailableError
 from feedgen.feed import FeedGenerator
 from mimetypes import guess_type
 from aiohttp import ClientSession, CookieJar, ClientTimeout
@@ -83,6 +83,14 @@ You need to login with the correct credentials for Podimo.
         },
     )
 
+def podimo_unavailable():
+    return Response(
+        "503 Service Unavailable.\nThe Podimo login failed, and not because "
+        "of a recognised wrong password. See the server log for details.\n",
+        503,
+        {"Content-Type": "text/plain", "Retry-After": "300"},
+    )
+
 def initialize_client(username: str, password: str, region: str, locale: str) -> PodimoClient:
     client = PodimoClient(username, password, region, locale)
 
@@ -105,8 +113,16 @@ async def check_auth(username, password, region, locale, scraper):
 
         await client.podimoLogin(scraper)
         cache.insertIntoTokenCache(client.key, client.token)
+        # Without this line the log only ever shows failures, so there is no way
+        # to tell when logins last worked. Deliberately omits the e-mail address.
+        logging.info(f"Podimo login succeeded; token cached for {TOKEN_CACHE_TIME} seconds")
         return client
 
+    except PodimoUnavailableError as e:
+        # Not a recognised credentials problem, so let the caller answer with
+        # 503 instead of a misleading 401.
+        logging.error(f"Podimo login unavailable: {e}")
+        raise
     except Exception as e:
         logging.error(f"An error occurred: {e}")
         if DEBUG:
@@ -223,7 +239,10 @@ async def serve_feed(username, password, podcast_id, region, locale):
     
     with cloudscraper.create_scraper() as scraper:
         scraper.proxies = proxies
-        client = await check_auth(username, password, region, locale, scraper)
+        try:
+            client = await check_auth(username, password, region, locale, scraper)
+        except PodimoUnavailableError:
+            return podimo_unavailable()
         if not client:
             return authenticate()
 
@@ -300,6 +319,8 @@ async def serve_audio(username, password, podcast_id, episode_id, region=None, l
         url, hls, title = await resolve_hls_url()
     except PermissionError:
         return authenticate()
+    except PodimoUnavailableError:
+        return podimo_unavailable()
     except LookupError as e:
         return Response(str(e), 404, {})
     except Exception as e:
