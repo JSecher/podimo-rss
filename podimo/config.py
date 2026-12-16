@@ -109,6 +109,9 @@ logging.basicConfig(
     datefmt="%Y-%m-%dT%H:%M:%SZ",
     level=log_level
 )
+# urllib3 logs every request URL at DEBUG level, and the ScraperAPI and ZenRows
+# URLs contain the API key.
+logging.getLogger("urllib3").setLevel(logging.INFO)
 
 # Load block list from file '.block-list' if it exists
 BLOCKED = set()
